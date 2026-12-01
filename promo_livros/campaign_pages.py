@@ -37,6 +37,11 @@ body > main.campaign-detail { width: min(72rem, calc(100% - 2rem)); }
 .generate-texts { margin-top: 12px; }
 .paste-preview { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }
 .paste-preview img { height: 80px; width: auto; border-radius: 6px; }
+.campaign-tabs { display: flex; gap: 16px; align-items: baseline; margin: 12px 0; border-bottom: 1px solid var(--line); padding-bottom: 8px; }
+.campaign-tabs a { text-decoration: none; color: var(--muted); font-size: 0.95rem; }
+.campaign-tabs a.active { color: var(--text); font-weight: 700; font-size: 1.05rem; }
+.campaign-tabs a.campaign-tab-muted { opacity: 0.55; font-weight: 500; }
+.campaign-tabs a.campaign-tab-muted.active { opacity: 0.75; font-weight: 600; }
 """
 
 # O navegador só entrega imagens coladas ao JS; elas entram no mesmo campo de arquivo,
@@ -169,6 +174,8 @@ class QueuePostCard:
 
 def campaign_status(campaign: Campaign, day: str) -> tuple[str, str]:
     """Rótulo e cor da etiqueta: fixa HH:MM / rotativa / vencida / incompleta / desativada."""
+    if campaign.archived:
+        return "Arquivada", "neutral"
     if not campaign.active:
         return "Desativada", "neutral"
     if campaign.valid_until and day and day > campaign.valid_until:
@@ -181,14 +188,44 @@ def campaign_status(campaign: Campaign, day: str) -> tuple[str, str]:
 
 
 def render_campaign_list(
-    campaigns: list[Campaign], settings: InviteSettings, *, notice: str | None, day: str = ""
+    active: list[Campaign],
+    archived: list[Campaign],
+    settings: InviteSettings,
+    *,
+    notice: str | None,
+    day: str = "",
+    tab: str = "ativas",
 ) -> str:
-    rows = "".join(_list_row(campaign, day) for campaign in campaigns)
-    listing = f'<div class="campaigns">{rows}</div>' if rows else '<p class="muted">Nenhuma campanha ainda.</p>'
+    on_archive = tab == "arquivo"
+    items = archived if on_archive else active
+    rows = "".join(
+        _archive_row(campaign, day) if on_archive else _list_row(campaign, day) for campaign in items
+    )
+    empty = "Nenhuma campanha no arquivo." if on_archive else "Nenhuma campanha ainda."
+    listing = f'<div class="campaigns">{rows}</div>' if rows else f'<p class="muted">{empty}</p>'
+    tabs = f"""
+      <nav class="campaign-tabs" aria-label="Listas de campanhas">
+        <a href="/campanhas" class="{"active" if not on_archive else ""}">Ativas</a>
+        <a href="/campanhas?aba=arquivo" class="campaign-tab-muted{" active" if on_archive else ""}">Arquivo</a>
+      </nav>
+    """
+    new_campaign = (
+        ""
+        if on_archive
+        else f"""
+      <h2>Nova campanha</h2>
+      <form method="post" action="/campanhas/acao">
+        <input type="hidden" name="acao" value="criar">
+        <label>Nome <input name="nome" maxlength="{MAX_NAME_LENGTH}" required></label>
+        <button type="submit">Criar</button>
+      </form>
+    """
+    )
     body = f"""
     <main>
       <h1>Campanhas</h1>
       {_notice(notice)}
+      {tabs}
       <section class="campaign-settings">
         <h2>Convite final</h2>
         <form method="post" action="/campanhas/config">
@@ -200,12 +237,7 @@ def render_campaign_list(
         <p class="muted">O convite final sai depois do último post da fila; sem fila, depois do fim da janela. Campanhas rotativas se revezam na fila e no convite final. Para uma campanha sair sempre num horário, defina o horário fixo na página dela.</p>
       </section>
       {listing}
-      <h2>Nova campanha</h2>
-      <form method="post" action="/campanhas/acao">
-        <input type="hidden" name="acao" value="criar">
-        <label>Nome <input name="nome" maxlength="{MAX_NAME_LENGTH}" required></label>
-        <button type="submit">Criar</button>
-      </form>
+      {new_campaign}
     </main>
     """
     return render_page("Campanhas", body, extra_style=CAMPAIGN_STYLE)
@@ -220,21 +252,42 @@ def render_campaign_detail(
     day: str = "",
     can_generate: bool = False,
 ) -> str:
-    toggle_action, toggle_label = ("desativar", "Desativar") if campaign.active else ("ativar", "Ativar")
+    back_href = "/campanhas?aba=arquivo" if campaign.archived else "/campanhas"
     status_label, status_kind = campaign_status(campaign, day)
     thumbs = "".join(_thumb(campaign.id, image) for image in images)
     saved_texts = "".join(_saved_text(campaign.id, text) for text in texts)
     upload_megabytes = MAX_UPLOAD_BYTES // (1024 * 1024)
+    if campaign.archived:
+        state_actions = """
+        <button class="ghost" name="acao" value="restaurar" type="submit" formnovalidate>Restaurar</button>
+        """
+        footer_actions = f"""
+      <form method="post" action="/campanhas/acao" onsubmit="return confirm('Apagar a campanha, as fotos e os textos de vez?')">
+        <input type="hidden" name="id" value="{campaign.id}">
+        <button class="ghost" name="acao" value="apagar" type="submit">Apagar de vez</button>
+      </form>
+    """
+    else:
+        activate = (
+            '<button class="ghost" name="acao" value="ativar" type="submit" formnovalidate>Ativar</button>'
+            if not campaign.active
+            else ""
+        )
+        state_actions = f"""
+        {activate}
+        <button class="ghost" name="acao" value="arquivar" type="submit" formnovalidate>Arquivar</button>
+        """
+        footer_actions = ""
     body = f"""
     <main class="campaign-detail">
-      <p><a href="/campanhas">← Campanhas</a></p>
+      <p><a href="{back_href}">← Campanhas</a></p>
       <h1>{escape(campaign.name)} <span class="pill {status_kind}">{escape(status_label)}</span></h1>
       {_notice(notice)}
       <form method="post" action="/campanhas/acao">
         <input type="hidden" name="id" value="{campaign.id}">
         <label>Nome <input name="nome" value="{escape(campaign.name)}" maxlength="{MAX_NAME_LENGTH}" required></label>
         <button name="acao" value="renomear" type="submit">Renomear</button>
-        <button class="ghost" name="acao" value="{toggle_action}" type="submit" formnovalidate>{toggle_label}</button>
+        {state_actions}
       </form>
       <h2>Agenda</h2>
       <form class="campaign-schedule" method="post" action="/campanhas/acao">
@@ -247,7 +300,7 @@ def render_campaign_detail(
         </label>
         <button name="acao" value="agenda" type="submit">Salvar agenda</button>
       </form>
-      <p class="muted">Com horário fixo, a campanha sai todo dia nesse horário (até 1 hora de tolerância) e não entra no rodízio. Sem horário, ela é rotativa. Depois da data de validade a campanha deixa de sair; deixe vazio para não ter prazo.</p>
+      <p class="muted">Com horário fixo, a campanha sai todo dia nesse horário (até 1 hora de tolerância) e não entra no rodízio. Sem horário, ela é rotativa. Depois da data de validade a campanha vai sozinha para o Arquivo; deixe vazio para não ter prazo.</p>
       <h2>Fotos</h2>
       <div class="campaign-columns">
         <section>
@@ -282,10 +335,7 @@ def render_campaign_detail(
           {saved_texts or '<p class="muted">Nenhum texto ainda.</p>'}
         </section>
       </div>
-      <form method="post" action="/campanhas/acao" onsubmit="return confirm('Apagar a campanha, as fotos e os textos?')">
-        <input type="hidden" name="id" value="{campaign.id}">
-        <button class="ghost" name="acao" value="apagar" type="submit">Apagar campanha</button>
-      </form>
+      {footer_actions}
     </main>
     """
     return render_page("Campanhas", body, extra_style=CAMPAIGN_STYLE, extra_script=PASTE_PHOTO_SCRIPT)
@@ -401,6 +451,20 @@ def _list_row(campaign: Campaign, day: str) -> str:
         <button class="ghost" name="acao" value="subir" type="submit" aria-label="Subir">↑</button>
         <button class="ghost" name="acao" value="descer" type="submit" aria-label="Descer">↓</button>
       </form>
+    </article>
+    """
+
+
+def _archive_row(campaign: Campaign, day: str) -> str:
+    if campaign.valid_until and day and day > campaign.valid_until:
+        label, kind = "Vencida", "neutral"
+    else:
+        label, kind = campaign_status(campaign, day)
+    return f"""
+    <article class="row">
+      <a href="/campanhas/{campaign.id}"><strong>{escape(campaign.name)}</strong></a>
+      <span class="muted">{campaign.image_count} fotos · {campaign.text_count} textos</span>
+      <span class="pill {kind}">{escape(label)}</span>
     </article>
     """
 

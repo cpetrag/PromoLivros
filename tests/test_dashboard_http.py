@@ -571,8 +571,12 @@ class CampaignRouteTests(unittest.TestCase):
 
             return callback
 
+        def page(tab: str = "ativas") -> str:
+            self.calls.append(("page", tab))
+            return "Lista de campanhas"
+
         campaigns = {
-            "page": lambda: "Lista de campanhas",
+            "page": page,
             "detail": lambda campaign_id: f"Detalhe {campaign_id}" if campaign_id == 3 else None,
             "save_settings": record("save_settings", "/campanhas"),
             "action": record("action", "/campanhas"),
@@ -629,6 +633,10 @@ class CampaignRouteTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         self.assertIn("Lista de campanhas", _get(self.server, "/campanhas", cookie=self.token))
         self.assertIn("Detalhe 3", _get(self.server, "/campanhas/3", cookie=self.token))
+
+    def test_campanhas_page_passes_tab_from_query(self) -> None:
+        _get(self.server, "/campanhas?aba=arquivo", cookie=self.token)
+        self.assertEqual(self.calls, [("page", "arquivo")])
 
     def test_missing_and_oversized_ids_are_404(self) -> None:
         for path in (
@@ -753,7 +761,9 @@ class CampaignRouteTests(unittest.TestCase):
             self.calls,
             [
                 ("action", {"acao": ["apagar"], "id": ["3"]}),
+                ("page", "ativas"),
                 ("save_settings", {"fixo": ["13:15"], "final": ["10"]}),
+                ("page", "ativas"),
             ],
         )
 

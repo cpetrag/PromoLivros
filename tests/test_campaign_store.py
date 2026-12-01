@@ -79,6 +79,7 @@ class CampaignStoreTests(unittest.TestCase):
         campaign_id = self.store.create("A")
         image_id = self.store.add_image(campaign_id, "data/campaigns/1/a.jpg")
         text_id = self.store.add_text(campaign_id, "Texto")
+        self.store.archive(campaign_id)
         self.store.delete(campaign_id)
         self.assertIsNone(self.store.campaign(campaign_id))
         self.assertIsNone(self.store.image(image_id))
@@ -131,6 +132,7 @@ class CampaignStoreTests(unittest.TestCase):
         self.assertEqual(self.store.last_used_campaign(), RotationEntry(second, 2))
         self.assertEqual(self.store.last_content(first), (10, 20))
         self.assertEqual(self.store.last_content(999), (None, None))
+        self.store.archive(second)
         self.store.delete(second)
         self.assertIsNone(self.store.last_used_campaign())
 
@@ -438,3 +440,97 @@ class CampaignStoreTests(unittest.TestCase):
         self.assertEqual([item.id for item in self.store.campaigns()], [second, first])
         self.store.move(first, 1)
         self.assertEqual([item.id for item in self.store.campaigns()], [second, first])
+
+
+class CampaignArchiveTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.folder = tempfile.TemporaryDirectory()
+        self.store = CampaignStore(Path(self.folder.name) / "board.sqlite")
+
+    def tearDown(self) -> None:
+        self.store.close()
+        self.folder.cleanup()
+
+    def _ready(self, name: str) -> int:
+        campaign_id = self.store.create(name)
+        self.store.add_image(campaign_id, f"data/campaigns/{campaign_id}/a.jpg")
+        self.store.add_text(campaign_id, "Texto")
+        return campaign_id
+
+    def test_migration_adds_archived_at(self) -> None:
+        path = Path(self.folder.name) / "legacy.sqlite"
+        raw = sqlite3.connect(path)
+        raw.executescript(_LEGACY_SCHEMA)
+        raw.execute(
+            "INSERT INTO campaigns (name, active, position, created_at) VALUES ('A', 1, 1, datetime('now'))"
+        )
+        raw.commit()
+        raw.close()
+        store = CampaignStore(path)
+        try:
+            columns = {
+                row["name"]
+                for row in store._connection.execute("PRAGMA table_info(campaigns)")
+            }
+            self.assertIn("archived_at", columns)
+            campaign = store.campaign(1)
+            self.assertIsNone(campaign.archived_at)
+        finally:
+            store.close()
+
+    def test_archive_sets_stamp_and_deactivates(self) -> None:
+        campaign_id = self._ready("A")
+        self.store.archive(campaign_id)
+        campaign = self.store.campaign(campaign_id)
+        self.assertIsNotNone(campaign.archived_at)
+        self.assertFalse(campaign.active)
+        self.assertEqual(self.store.active_campaigns(), [])
+        self.assertEqual([item.id for item in self.store.archived_campaigns()], [campaign_id])
+
+    def test_ready_ignores_archived(self) -> None:
+        campaign_id = self._ready("A")
+        self.assertTrue(self.store.campaign(campaign_id).ready_on("2026-12-01"))
+        self.store.archive(campaign_id)
+        self.assertEqual(self.store.ready_rotating("2026-12-01"), [])
+        self.assertEqual(self.store.ready_fixed("2026-12-01"), [])
+
+    def test_restore_clears_archive_keeps_inactive(self) -> None:
+        campaign_id = self._ready("A")
+        self.store.archive(campaign_id)
+        self.store.restore(campaign_id)
+        campaign = self.store.campaign(campaign_id)
+        self.assertIsNone(campaign.archived_at)
+        self.assertFalse(campaign.active)
+
+    def test_delete_only_when_archived(self) -> None:
+        campaign_id = self._ready("A")
+        with self.assertRaises(CampaignError):
+            self.store.delete(campaign_id)
+        self.store.archive(campaign_id)
+        self.store.delete(campaign_id)
+        self.assertIsNone(self.store.campaign(campaign_id))
+
+    def test_archive_expired_by_valid_until(self) -> None:
+        fresh = self._ready("Nova")
+        old = self._ready("Velha")
+        self.store.set_schedule(old, None, "2026-11-30")
+        self.store.set_schedule(fresh, None, "2026-12-31")
+        count = self.store.archive_expired("2026-12-01")
+        self.assertEqual(count, 1)
+        self.assertIsNotNone(self.store.campaign(old).archived_at)
+        self.assertIsNone(self.store.campaign(fresh).archived_at)
+        self.assertEqual(self.store.archive_expired("2026-12-01"), 0)
+
+    def test_set_active_true_refuses_archived(self) -> None:
+        campaign_id = self._ready("A")
+        self.store.archive(campaign_id)
+        with self.assertRaises(CampaignError):
+            self.store.set_active(campaign_id, True)
+
+    def test_move_only_reorders_active(self) -> None:
+        first = self._ready("A")
+        second = self._ready("B")
+        self.store.archive(first)
+        self.store.move(second, -1)
+        active_ids = [item.id for item in self.store.active_campaigns()]
+        self.assertEqual(active_ids, [second])

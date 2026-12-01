@@ -19,6 +19,7 @@ class CampaignPageTests(unittest.TestCase):
     def test_list_escapes_names_and_marks_incomplete(self) -> None:
         html = render_campaign_list(
             [Campaign(1, "Terror <b>", True, 1, 0, 2), Campaign(2, "Kindle", True, 2, 1, 1)],
+            [],
             InviteSettings("13:15", 10),
             notice="Salvo & pronto",
         )
@@ -32,7 +33,7 @@ class CampaignPageTests(unittest.TestCase):
         self.assertIn('href="/campanhas" aria-current="page"', html)
 
     def test_list_marks_inactive_campaigns(self) -> None:
-        html = render_campaign_list([Campaign(1, "Velha", False, 1, 1, 1)], InviteSettings(None, 10), notice=None)
+        html = render_campaign_list([Campaign(1, "Velha", False, 1, 1, 1)], [], InviteSettings(None, 10), notice=None)
         self.assertIn("Desativada", html)
 
     def test_list_labels_fixed_rotating_expired_and_incomplete(self) -> None:
@@ -43,6 +44,7 @@ class CampaignPageTests(unittest.TestCase):
                 Campaign(3, "C", True, 3, 1, 1, valid_until="2026-11-02"),
                 Campaign(4, "D", True, 4, 0, 1, fixed_clock="09:00"),
             ],
+            [],
             InviteSettings(None, 10),
             notice=None,
             day="2026-11-03",
@@ -158,7 +160,7 @@ class CampaignPageTests(unittest.TestCase):
     def test_styles_do_not_touch_the_shared_panel_card(self) -> None:
         self.assertNotIn(".panel-card", CAMPAIGN_STYLE)
         self.assertNotIn(".panel-card", INVITE_STYLE)
-        html = render_campaign_list([], InviteSettings(None, 10), notice=None)
+        html = render_campaign_list([], [], InviteSettings(None, 10), notice=None)
         self.assertIn('class="campaign-settings"', html)
         self.assertNotIn("panel-card", html)
 
@@ -180,6 +182,54 @@ class CampaignPageTests(unittest.TestCase):
         )
         self.assertIn("Enviado", html)
         self.assertNotIn("/hoje/convite", html)
+
+    def test_list_tabs_default_ativas(self) -> None:
+        html = render_campaign_list(
+            [Campaign(1, "Viva", True, 1, 1, 1)],
+            [Campaign(2, "Mortinha", False, 2, 1, 1, archived_at="2026-12-01 10:00:00")],
+            InviteSettings(None, 10),
+            notice=None,
+            day="2026-12-01",
+            tab="ativas",
+        )
+        self.assertIn(">Ativas<", html)
+        self.assertIn("aba=arquivo", html)
+        self.assertIn("Viva", html)
+        self.assertNotIn("Mortinha", html)
+        self.assertIn("Nova campanha", html)
+
+    def test_list_arquivo_tab_is_muted_and_lists_archived(self) -> None:
+        html = render_campaign_list(
+            [],
+            [Campaign(2, "Mortinha", False, 2, 1, 1, valid_until="2026-11-01", archived_at="2026-12-01 10:00:00")],
+            InviteSettings(None, 10),
+            notice=None,
+            day="2026-12-01",
+            tab="arquivo",
+        )
+        self.assertIn("campaign-tab-muted", html)
+        self.assertIn("Mortinha", html)
+        self.assertIn("vencida", html.lower())
+        self.assertNotIn("Nova campanha", html)
+        self.assertNotIn('value="subir"', html)
+
+    def test_detail_active_has_archive_not_delete_or_deactivate(self) -> None:
+        html = render_campaign_detail(Campaign(1, "A", True, 1, 1, 1), [], [], notice=None)
+        self.assertIn('value="arquivar"', html)
+        self.assertNotIn('value="desativar"', html)
+        self.assertNotIn('value="apagar"', html)
+
+    def test_detail_archived_has_restore_and_delete(self) -> None:
+        html = render_campaign_detail(
+            Campaign(1, "A", False, 1, 1, 1, archived_at="2026-12-01 10:00:00"),
+            [],
+            [],
+            notice=None,
+        )
+        self.assertIn('value="restaurar"', html)
+        self.assertIn('value="apagar"', html)
+        self.assertNotIn('value="arquivar"', html)
+        self.assertNotIn('value="ativar"', html)
 
 
 if __name__ == "__main__":

@@ -50,7 +50,7 @@ _MAX_SQLITE_INTEGER = 2**63 - 1
 
 class CampaignCallbacks(TypedDict):
     notify: Callable[[str], None]
-    page: Callable[[], str]
+    page: Callable[..., str]
     detail: Callable[[int], str | None]
     save_settings: Callable[[dict[str, list[str]]], str]
     action: Callable[[dict[str, list[str]]], str]
@@ -82,9 +82,16 @@ def campaign_callbacks(
         holder["notice"] = None
         return notice
 
-    def page() -> str:
+    def page(tab: str = "ativas") -> str:
+        day = current_day()
+        campaigns.archive_expired(day)
         return render_campaign_list(
-            campaigns.campaigns(), read_invite_settings(board), notice=take_notice(), day=current_day()
+            campaigns.active_campaigns(),
+            campaigns.archived_campaigns(),
+            read_invite_settings(board),
+            notice=take_notice(),
+            day=day,
+            tab="arquivo" if tab == "arquivo" else "ativas",
         )
 
     def detail(campaign_id: int) -> str | None:
@@ -134,7 +141,15 @@ def campaign_callbacks(
                 campaigns.delete(campaign_id)
                 _remove_folder(campaign_id)
                 holder["notice"] = "Campanha apagada."
-                return "/campanhas"
+                return "/campanhas?aba=arquivo"
+            if kind == "arquivar":
+                campaigns.archive(campaign_id)
+                holder["notice"] = "Campanha arquivada."
+                return "/campanhas?aba=arquivo"
+            if kind == "restaurar":
+                campaigns.restore(campaign_id)
+                holder["notice"] = "Campanha restaurada. Ative de novo quando a agenda estiver certa."
+                return f"/campanhas/{campaign_id}"
             holder["notice"] = _edit(campaign_id, kind, form)
         except CampaignError as exc:
             holder["notice"] = str(exc)
@@ -150,9 +165,19 @@ def campaign_callbacks(
         if kind == "renomear":
             campaigns.rename(campaign_id, raw_field(form, "nome"))
             return "Nome salvo."
-        if kind in {"ativar", "desativar"}:
-            campaigns.set_active(campaign_id, kind == "ativar")
-            return "Campanha ativada." if kind == "ativar" else "Campanha desativada. Ela sai do rodízio."
+        if kind == "ativar":
+            campaign = campaigns.campaign(campaign_id)
+            if campaign is None:
+                return "Campanha não encontrada."
+            day = current_day()
+            if campaign.valid_until and day > campaign.valid_until:
+                raise CampaignError(
+                    "A data de validade já passou. Salve uma nova data em Agenda antes de ativar."
+                )
+            campaigns.set_active(campaign_id, True)
+            return "Campanha ativada."
+        if kind == "desativar":
+            raise CampaignError("Para tirar do rodízio, use Arquivar.")
         if kind == "agenda":
             campaigns.set_schedule(campaign_id, raw_field(form, "fixed_clock"), raw_field(form, "valid_until"))
             return "Agenda salva."

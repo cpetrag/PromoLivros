@@ -643,7 +643,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def _campaign_get(self, path: str) -> None:
         campaigns = self.app.campaigns
         if path == "/campanhas":
-            self._html(campaigns["page"]())
+            query = parse_qs(urlparse(self.path).query)
+            tab = (query.get("aba") or ["ativas"])[0]
+            self._html(campaigns["page"](tab))
             return
         detail = re.fullmatch(rf"/campanhas/{_CAMPAIGN_ID}", path)
         if detail:

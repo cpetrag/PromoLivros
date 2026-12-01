@@ -126,7 +126,8 @@ class CampaignPanelTests(unittest.TestCase):
         second = self.campaigns.create("B")
         self.panel["action"]({"acao": ["descer"], "id": [str(first)]})
         self.assertEqual([item.id for item in self.campaigns.campaigns()], [second, first])
-        self.panel["action"]({"acao": ["desativar"], "id": [str(first)]})
+        self.panel["action"]({"acao": ["arquivar"], "id": [str(first)]})
+        self.assertIsNotNone(self.campaigns.campaign(first).archived_at)
         self.assertFalse(self.campaigns.campaign(first).active)
 
     def test_cannot_touch_content_of_another_campaign(self) -> None:
@@ -261,6 +262,7 @@ class CampaignPanelTests(unittest.TestCase):
 
     def test_delete_removes_the_folder(self) -> None:
         campaign_id = self._ready("A")
+        self.campaigns.archive(campaign_id)
         self.panel["action"]({"acao": ["apagar"], "id": [str(campaign_id)]})
         self.assertIsNone(self.campaigns.campaign(campaign_id))
         self.assertFalse((self.root / "data" / "campaigns" / str(campaign_id)).exists())
@@ -388,8 +390,50 @@ class CampaignPanelTests(unittest.TestCase):
         self._fixed("Velha", "13:15", valid_until="2026-11-02")
         self.campaigns.create("Vazia")
         page = self.panel["page"]()
-        for label in ("Fixa 13:15", "Rotativa", "Vencida", "Incompleta"):
+        for label in ("Fixa 13:15", "Rotativa", "Incompleta"):
             self.assertIn(label, page)
+        self.assertNotIn("Velha", page)
+        arquivo = self.panel["page"](tab="arquivo")
+        self.assertIn("Vencida", arquivo)
+        self.assertIn("Velha", arquivo)
+
+    def test_archive_action_moves_to_arquivo(self) -> None:
+        campaign_id = self._ready("A")
+        target = self.panel["action"]({"acao": ["arquivar"], "id": [str(campaign_id)]})
+        self.assertEqual(target, "/campanhas?aba=arquivo")
+        self.assertIsNotNone(self.campaigns.campaign(campaign_id).archived_at)
+        self.assertFalse(self.campaigns.campaign(campaign_id).active)
+
+    def test_restore_and_activate_with_expired_date(self) -> None:
+        campaign_id = self._ready("A")
+        self.campaigns.set_schedule(campaign_id, None, "2026-11-01")
+        self.campaigns.archive(campaign_id)
+        self.panel["action"]({"acao": ["restaurar"], "id": [str(campaign_id)]})
+        self.assertIsNone(self.campaigns.campaign(campaign_id).archived_at)
+        self.panel["action"]({"acao": ["ativar"], "id": [str(campaign_id)]})
+        self.assertIn("validade", self.panel["detail"](campaign_id).lower())
+        self.assertFalse(self.campaigns.campaign(campaign_id).active)
+        self.panel["action"](
+            {"acao": ["agenda"], "id": [str(campaign_id)], "fixed_clock": [""], "valid_until": ["2026-12-31"]}
+        )
+        self.panel["action"]({"acao": ["ativar"], "id": [str(campaign_id)]})
+        self.assertTrue(self.campaigns.campaign(campaign_id).active)
+
+    def test_delete_refuses_active_and_works_on_archived(self) -> None:
+        campaign_id = self._ready("A")
+        self.panel["action"]({"acao": ["apagar"], "id": [str(campaign_id)]})
+        self.assertIsNotNone(self.campaigns.campaign(campaign_id))
+        self.campaigns.archive(campaign_id)
+        target = self.panel["action"]({"acao": ["apagar"], "id": [str(campaign_id)]})
+        self.assertEqual(target, "/campanhas?aba=arquivo")
+        self.assertIsNone(self.campaigns.campaign(campaign_id))
+
+    def test_list_page_auto_archives_expired(self) -> None:
+        campaign_id = self._ready("Velha")
+        self.campaigns.set_schedule(campaign_id, None, "2026-11-02")
+        html = self.panel["page"]()
+        self.assertIsNotNone(self.campaigns.campaign(campaign_id).archived_at)
+        self.assertNotIn("Velha", html)
 
     # Gerar textos com IA
 

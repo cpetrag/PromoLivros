@@ -44,6 +44,7 @@ def run_send_cycle(
     now: datetime,
 ) -> CycleResult:
     """Cada passo relê os carimbos depois do anterior, porque o anterior pode ter acabado de mandar."""
+    campaigns.archive_expired(now.date().isoformat())
     fixed = _guarded(
         "O ciclo das campanhas fixas falhou.",
         lambda: publish_due_fixed_campaigns(

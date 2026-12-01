@@ -27,7 +27,8 @@ CREATE TABLE IF NOT EXISTS campaigns (
     position INTEGER NOT NULL,
     created_at TEXT NOT NULL,
     fixed_clock TEXT,
-    valid_until TEXT
+    valid_until TEXT,
+    archived_at TEXT
 );
 CREATE TABLE IF NOT EXISTS campaign_images (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -102,7 +103,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS campaign_runs_clock_day_campaign
 """
 
 _CAMPAIGN_SELECT = """
-SELECT c.id, c.name, c.active, c.position, c.fixed_clock, c.valid_until,
+SELECT c.id, c.name, c.active, c.position, c.fixed_clock, c.valid_until, c.archived_at,
     (SELECT COUNT(*) FROM campaign_images i WHERE i.campaign_id = c.id) AS image_count,
     (SELECT COUNT(*) FROM campaign_texts t WHERE t.campaign_id = c.id) AS text_count
 FROM campaigns c
@@ -181,10 +182,15 @@ class Campaign:
     text_count: int
     fixed_clock: str | None = None
     valid_until: str | None = None
+    archived_at: str | None = None
+
+    @property
+    def archived(self) -> bool:
+        return self.archived_at is not None
 
     @property
     def ready(self) -> bool:
-        return self.active and self.image_count > 0 and self.text_count > 0
+        return self.active and not self.archived and self.image_count > 0 and self.text_count > 0
 
     def ready_on(self, day: str) -> bool:
         return self.ready and campaign_valid_on(self.valid_until, day)
@@ -241,6 +247,7 @@ class CampaignStore:
         """Leva bancos antigos ao esquema atual. Idempotente: roda a cada abertura."""
         self._add_column_if_missing("campaigns", "fixed_clock")
         self._add_column_if_missing("campaigns", "valid_until")
+        self._add_column_if_missing("campaigns", "archived_at")
         self._add_column_if_missing("campaign_runs", "clock")
         if self._runs_table_needs_rebuild():
             self._rebuild_runs_table()
@@ -298,12 +305,55 @@ class CampaignStore:
 
     def set_active(self, campaign_id: int, active: bool) -> None:
         with self._lock, self._connection:
+            if active:
+                row = self._connection.execute(
+                    "SELECT archived_at FROM campaigns WHERE id = ?", (campaign_id,)
+                ).fetchone()
+                if row is not None and row["archived_at"] is not None:
+                    raise CampaignError("Restaure a campanha do arquivo antes de ativar.")
             self._connection.execute("UPDATE campaigns SET active = ? WHERE id = ?", (1 if active else 0, campaign_id))
+
+    def archive(self, campaign_id: int) -> None:
+        with self._lock, self._connection:
+            self._connection.execute(
+                """
+                UPDATE campaigns
+                SET archived_at = COALESCE(archived_at, datetime('now')), active = 0
+                WHERE id = ?
+                """,
+                (campaign_id,),
+            )
+
+    def restore(self, campaign_id: int) -> None:
+        with self._lock, self._connection:
+            self._connection.execute(
+                "UPDATE campaigns SET archived_at = NULL WHERE id = ?",
+                (campaign_id,),
+            )
+
+    def archive_expired(self, day: str) -> int:
+        with self._lock, self._connection:
+            cursor = self._connection.execute(
+                """
+                UPDATE campaigns
+                SET archived_at = datetime('now'), active = 0
+                WHERE archived_at IS NULL
+                  AND valid_until IS NOT NULL
+                  AND valid_until < ?
+                """,
+                (day,),
+            )
+            return int(cursor.rowcount)
 
     def move(self, campaign_id: int, direction: int) -> None:
         """direction negativo sobe, positivo desce. Troca de lugar com a vizinha."""
         with self._lock, self._connection:
-            ids = [int(row["id"]) for row in self._connection.execute("SELECT id FROM campaigns ORDER BY position, id")]
+            ids = [
+                int(row["id"])
+                for row in self._connection.execute(
+                    "SELECT id FROM campaigns WHERE archived_at IS NULL ORDER BY position, id"
+                )
+            ]
             if campaign_id not in ids:
                 return
             index = ids.index(campaign_id)
@@ -316,7 +366,28 @@ class CampaignStore:
 
     def delete(self, campaign_id: int) -> None:
         with self._lock, self._connection:
+            row = self._connection.execute(
+                "SELECT archived_at FROM campaigns WHERE id = ?", (campaign_id,)
+            ).fetchone()
+            if row is None:
+                return
+            if row["archived_at"] is None:
+                raise CampaignError("Só dá para apagar campanhas do arquivo.")
             self._connection.execute("DELETE FROM campaigns WHERE id = ?", (campaign_id,))
+
+    def active_campaigns(self) -> list[Campaign]:
+        with self._lock:
+            rows = self._connection.execute(
+                _CAMPAIGN_SELECT + " WHERE c.archived_at IS NULL ORDER BY c.position, c.id"
+            ).fetchall()
+        return [_campaign(row) for row in rows]
+
+    def archived_campaigns(self) -> list[Campaign]:
+        with self._lock:
+            rows = self._connection.execute(
+                _CAMPAIGN_SELECT + " WHERE c.archived_at IS NOT NULL ORDER BY c.archived_at DESC, c.id DESC"
+            ).fetchall()
+        return [_campaign(row) for row in rows]
 
     def campaigns(self) -> list[Campaign]:
         with self._lock:
@@ -646,6 +717,7 @@ def _campaign(row: sqlite3.Row) -> Campaign:
         text_count=int(row["text_count"]),
         fixed_clock=row["fixed_clock"],
         valid_until=row["valid_until"],
+        archived_at=row["archived_at"],
     )
 
 

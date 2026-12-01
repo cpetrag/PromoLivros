@@ -39,6 +39,9 @@ class FakeCampaigns:
     def last_sent_at(self) -> str | None:
         return self.sent_at
 
+    def archive_expired(self, day: str) -> int:
+        return 0
+
 
 @pytest.fixture
 def calls(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, object]]:
